@@ -74,13 +74,21 @@ public class JoinListener implements Listener {
 
     @EventHandler
     public void onPME(PluginMessageEvent event) {
+        if (!(event.getSender() instanceof UserConnection)) {
+            return;
+        }
+        String tag = event.getTag();
+        if (tag == null || (!tag.equals("FML|HS") && !tag.equals("fml:handshake"))) {
+            return;
+        }
+        byte[] data = event.getData();
         // ModList has ID 2
-        if (event.getData().length > 0 && event.getData()[0] == 2)
+        if (data != null && data.length > 0 && data[0] == 2)
         {
             UserConnection connection = (UserConnection) event.getSender();
             User user = User.getUser(connection.getUniqueId());
 
-            user.modData = getModData(event.getData());
+            user.modData = getModData(data);
         }
     }
 

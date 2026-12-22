@@ -1,6 +1,8 @@
 package cc.funkemunky.api.handlers;
 
 import cc.funkemunky.api.Atlas;
+import cc.funkemunky.api.bungee.BungeeManager;
+import cc.funkemunky.api.bungee.BungeeProtocol;
 import cc.funkemunky.api.tinyprotocol.api.ProtocolVersion;
 import cc.funkemunky.api.utils.ConfigSetting;
 import cc.funkemunky.api.utils.Init;
@@ -13,10 +15,7 @@ import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.plugin.messaging.PluginMessageListener;
 import org.bukkit.scheduler.BukkitRunnable;
 
-import java.io.ByteArrayOutputStream;
-import java.io.DataOutputStream;
 import java.io.IOException;
-import java.io.ObjectOutputStream;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
@@ -142,17 +141,12 @@ public class ForgeHandler implements Listener, PluginMessageListener {
     }
 
     private void queryBungeeMods(Player player) {
-        if(Atlas.getInstance().getBungeeManager().isBungee()) {
+        BungeeManager bungeeManager = Atlas.getInstance() != null ? Atlas.getInstance().getBungeeManager() : null;
+        if (player != null && bungeeManager != null && bungeeManager.isAuthenticated()) {
             try {
-                ByteArrayOutputStream bytesOut = new ByteArrayOutputStream();
-                ObjectOutputStream output = new ObjectOutputStream(bytesOut);
-
-                output.writeUTF("mods");
-                output.writeObject(player.getUniqueId());
-                output.close();
-
-                player.sendPluginMessage(Atlas.getInstance(), "atlas:out", bytesOut.toByteArray());
-            } catch (IOException e) {
+                byte[] payload = BungeeProtocol.encodeUuidRequest("mods", player.getUniqueId());
+                bungeeManager.sendSignedAtlasOut(player, payload);
+            } catch (IOException | IllegalArgumentException e) {
                 e.printStackTrace();
             }
         }

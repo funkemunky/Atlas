@@ -13,7 +13,6 @@ import org.bukkit.entity.Player;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
-import java.io.ObjectOutputStream;
 import java.util.UUID;
 
 
@@ -22,28 +21,30 @@ public class BungeeAPI {
 
     @ConfigSetting(name = "bungee")
     public static boolean bungee = true;
-    
+
+    @ConfigSetting(name = "bungeeSecret", hide = true)
+    public static String bungeeSecret = "";
+
     public static void broadcastMessage(String message) {
         broadcastMessage(message, "");
     }
 
     public static void broadcastMessage(String message, String permission) {
+        BungeeManager bungeeManager = Atlas.getInstance() != null ? Atlas.getInstance().getBungeeManager() : null;
+        if (bungeeManager == null || !bungeeManager.isAuthenticated()) return;
+
         try {
-            ByteArrayOutputStream stream = new ByteArrayOutputStream();
-            ObjectOutputStream oStream = new ObjectOutputStream(stream);
-
-            oStream.writeUTF("broadcastMsg");
-            oStream.writeObject(message);
-            oStream.writeObject(permission);
-            oStream.close();
-
-            Atlas.getInstance().getBungeeManager().sendData(stream.toByteArray(), "atlas:out");
-        } catch(IOException e) {
+            byte[] payload = BungeeProtocol.encodeBroadcast(message, permission);
+            bungeeManager.sendSignedAtlasOut(payload);
+        } catch (IOException | IllegalArgumentException e) {
             e.printStackTrace();
         }
     }
 
     public static void movePlayerToServer(String playerName, String server) {
+        BungeeManager bungeeManager = Atlas.getInstance() != null ? Atlas.getInstance().getBungeeManager() : null;
+        if (bungeeManager == null || !bungeeManager.isBungee() || playerName == null || server == null) return;
+
         ByteArrayOutputStream stream = new ByteArrayOutputStream();
         DataOutputStream oStream = new DataOutputStream(stream);
 
@@ -51,10 +52,12 @@ public class BungeeAPI {
             oStream.writeUTF("ConnectOther");
             oStream.writeUTF(playerName);
             oStream.writeUTF(server);
+            oStream.flush();
         } catch (IOException e) {
             e.printStackTrace();
+            return;
         }
-        Atlas.getInstance().getBungeeManager().sendData(stream.toByteArray());
+        bungeeManager.sendData(stream.toByteArray());
     }
 
     public static void movePlayerToServer(UUID uuid, String server) {
@@ -62,6 +65,9 @@ public class BungeeAPI {
     }
 
     public static void kickPlayer(String name, String reason) {
+        BungeeManager bungeeManager = Atlas.getInstance() != null ? Atlas.getInstance().getBungeeManager() : null;
+        if (bungeeManager == null || !bungeeManager.isBungee() || name == null || reason == null) return;
+
         ByteArrayOutputStream stream = new ByteArrayOutputStream();
         DataOutputStream oStream = new DataOutputStream(stream);
 
@@ -69,36 +75,39 @@ public class BungeeAPI {
             oStream.writeUTF("KickPlayer");
             oStream.writeUTF(name);
             oStream.writeUTF(reason);
+            oStream.flush();
         } catch (IOException e) {
             e.printStackTrace();
+            return;
         }
 
-        Atlas.getInstance().getBungeeManager().sendData(stream.toByteArray());
+        bungeeManager.sendData(stream.toByteArray());
     }
 
     public static void requestVersionFromBungee(UUID uuid) {
-         try {
-             ByteArrayOutputStream stream = new ByteArrayOutputStream();
-             ObjectOutputStream dataOutput = new ObjectOutputStream(stream);
-             dataOutput.writeUTF("version");
-             dataOutput.writeObject(uuid);
-             dataOutput.close();
+        BungeeManager bungeeManager = Atlas.getInstance() != null ? Atlas.getInstance().getBungeeManager() : null;
+        if (uuid == null || bungeeManager == null || !bungeeManager.isAuthenticated()) return;
 
-             Atlas.getInstance().getBungeeManager().sendData(stream.toByteArray());
-         } catch(IOException e) {
-             e.printStackTrace();
-         }
+        try {
+            byte[] payload = BungeeProtocol.encodeUuidRequest("version", uuid);
+            bungeeManager.sendSignedAtlasOut(payload);
+        } catch (IOException | IllegalArgumentException e) {
+            e.printStackTrace();
+        }
     }
 
     public static void sendMessageToPlayer(String name, String message) {
+        BungeeManager bungeeManager = Atlas.getInstance() != null ? Atlas.getInstance().getBungeeManager() : null;
+        if (bungeeManager == null || !bungeeManager.isBungee() || name == null || message == null) return;
+
         try {
             ByteArrayOutputStream stream = new ByteArrayOutputStream();
-            ObjectOutputStream oStream = new ObjectOutputStream(stream);
+            DataOutputStream oStream = new DataOutputStream(stream);
             oStream.writeUTF("Message");
             oStream.writeUTF(name);
             oStream.writeUTF(Color.translate(message));
-            oStream.close();
-            Atlas.getInstance().getBungeeManager().sendData(stream.toByteArray());
+            oStream.flush();
+            bungeeManager.sendData(stream.toByteArray());
         } catch (IOException e) {
             e.printStackTrace();
         }
@@ -110,16 +119,19 @@ public class BungeeAPI {
 
     @Deprecated
     public static int getPlayerVersion(Player player) {
-        if(player == null) return -1;
+        if (player == null || Atlas.getInstance() == null || Atlas.getInstance().getBungeeManager() == null) return -1;
 
-        if(Atlas.getInstance().getBungeeManager().getVersionsMap().containsKey(player.getUniqueId())) {
-            return Atlas.getInstance().getBungeeManager().getVersionsMap().get(player.getUniqueId()).version;
+        Version version = Atlas.getInstance().getBungeeManager().getVersionsMap().get(player.getUniqueId());
+        if (version != null) {
+            return version.version;
         }
 
         return -1;
     }
 
     public static Version getVersion(UUID uuid) {
+        if (uuid == null || Atlas.getInstance() == null || Atlas.getInstance().getBungeeManager() == null) return null;
+
         return Atlas.getInstance().getBungeeManager().getVersionsMap().computeIfAbsent(uuid, key -> {
             requestVersionFromBungee(uuid);
             return null;
@@ -127,16 +139,13 @@ public class BungeeAPI {
     }
 
     public static void sendCommand(String command) {
-        try {
-            ByteArrayOutputStream stream = new ByteArrayOutputStream();
-            ObjectOutputStream oStream = new ObjectOutputStream(stream);
-            oStream.writeUTF("commandBungee");
-            oStream.writeObject(command);
-            oStream.close();
-            val array = stream.toByteArray();
+        BungeeManager bungeeManager = Atlas.getInstance() != null ? Atlas.getInstance().getBungeeManager() : null;
+        if (command == null || bungeeManager == null || !bungeeManager.isAuthenticated()) return;
 
-            Atlas.getInstance().getBungeeManager().sendData(array, "atlas:out");
-        } catch (IOException e) {
+        try {
+            byte[] payload = BungeeProtocol.encodeCommand(command);
+            bungeeManager.sendSignedAtlasOut(payload);
+        } catch (IOException | IllegalArgumentException e) {
             e.printStackTrace();
         }
     }

@@ -174,6 +174,9 @@ public class Atlas extends JavaPlugin {
         alog(Color.Gray + "Unloading all Atlas hooks...");
         HandlerList.unregisterAll(this);
         Bukkit.getScheduler().cancelTasks(this);
+        if (bungeeManager != null) {
+            bungeeManager.shutdown();
+        }
         packetProcessor.shutdown();
 
         eventManager.clearAllRegistered();

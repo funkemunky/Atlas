@@ -1,5 +1,6 @@
 package cc.funkemunky.bungee;
 
+import cc.funkemunky.bungee.utils.AtlasBungeeProtocol;
 import cc.funkemunky.bungee.utils.StringUtils;
 import cc.funkemunky.bungee.utils.asm.ClassScanner;
 import cc.funkemunky.bungee.utils.asm.Init;
@@ -7,27 +8,80 @@ import cc.funkemunky.bungee.utils.reflection.Reflections;
 import net.md_5.bungee.BungeeCord;
 import net.md_5.bungee.api.plugin.Listener;
 import net.md_5.bungee.api.plugin.Plugin;
+import net.md_5.bungee.config.Configuration;
+import net.md_5.bungee.config.ConfigurationProvider;
+import net.md_5.bungee.config.YamlConfiguration;
 
+import java.io.File;
+import java.io.IOException;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.logging.Level;
 
 public class AtlasBungee extends Plugin {
 
     public static AtlasBungee INSTANCE;
     public String outChannel = "atlas:in", inChannel = "atlas:out";
     public ScheduledExecutorService executorService;
+    private String secret = "";
 
     public void onEnable() {
         INSTANCE = this;
         executorService = Executors.newSingleThreadScheduledExecutor();
 
+        loadConfig();
         initializeScanner(this);
     }
 
     public void onDisable() {
         executorService.shutdown();
+    }
+
+    public String getSecret() {
+        return secret;
+    }
+
+    public boolean hasSecret() {
+        return AtlasBungeeProtocol.isValidSecret(secret);
+    }
+
+    public void setSecret(String secret) {
+        this.secret = secret != null ? secret : "";
+    }
+
+    private void loadConfig() {
+        File dataFolder = getDataFolder();
+        if (!dataFolder.exists() && !dataFolder.mkdirs()) {
+            getLogger().log(Level.WARNING, "Could not create AtlasBungee data folder.");
+        }
+
+        File configFile = new File(dataFolder, "config.yml");
+        ConfigurationProvider provider = ConfigurationProvider.getProvider(YamlConfiguration.class);
+        try {
+            if (!configFile.exists()) {
+                Configuration config = new Configuration();
+                String generated = AtlasBungeeProtocol.generateSecret();
+                config.set("secret", generated);
+                provider.save(config, configFile);
+                this.secret = generated;
+                getLogger().info("Generated a new shared secret in plugins/AtlasBungee/config.yml. "
+                        + "Copy the 'secret' value to 'bungeeSecret' in each backend server's plugins/Atlas/config.yml.");
+            } else {
+                Configuration config = provider.load(configFile);
+                this.secret = config.getString("secret", "");
+                if (!hasSecret()) {
+                    getLogger().log(Level.WARNING,
+                            "No 'secret' configured in plugins/AtlasBungee/config.yml. "
+                                    + "All incoming atlas:out plugin messages will be rejected until configured.");
+                }
+            }
+        } catch (IOException e) {
+            this.secret = "";
+            getLogger().log(Level.SEVERE, "Failed to load plugins/AtlasBungee/config.yml; "
+                    + "all incoming atlas:out plugin messages will be rejected.", e);
+        }
     }
 
     public void initializeScanner(Class<? extends Plugin> mainClass, Plugin plugin, boolean loadListeners) {

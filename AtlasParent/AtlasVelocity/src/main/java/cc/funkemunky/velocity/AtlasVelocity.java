@@ -5,10 +5,18 @@ import com.google.inject.Inject;
 import com.velocitypowered.api.event.Subscribe;
 import com.velocitypowered.api.event.proxy.ProxyInitializeEvent;
 import com.velocitypowered.api.plugin.Plugin;
+import com.velocitypowered.api.plugin.annotation.DataDirectory;
 import com.velocitypowered.api.proxy.ProxyServer;
 import com.velocitypowered.api.proxy.messages.MinecraftChannelIdentifier;
 import lombok.Getter;
 
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Properties;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
 @Plugin(id = "atlasvelocity", name = "AtlasVelocity", description = "The Atlas Velocity addon.",
@@ -18,26 +26,71 @@ public class AtlasVelocity {
 
     private final ProxyServer server;
     private final Logger logger;
+    private final Path dataDirectory;
 
-    private static final String atlasOut = "atlas:in", atlasIn = "atlas:out";
     public static AtlasVelocity INSTANCE;
 
     private MinecraftChannelIdentifier incoming, outgoing;
+    private String secret = "";
 
     @Inject
-    public AtlasVelocity(ProxyServer server, Logger logger) {
+    public AtlasVelocity(ProxyServer server, Logger logger, @DataDirectory Path dataDirectory) {
         INSTANCE = this;
         this.server = server;
         this.logger = logger;
+        this.dataDirectory = dataDirectory;
     }
 
     @Subscribe
     public void onInit(ProxyInitializeEvent event) {
-        System.out.println("Worked");
-        incoming = MinecraftChannelIdentifier.create("atlasvelocity", atlasIn);
-        outgoing = MinecraftChannelIdentifier.create("atlasvelocity", atlasOut);
+        loadConfig();
+        incoming = MinecraftChannelIdentifier.create("atlas", "out");
+        outgoing = MinecraftChannelIdentifier.create("atlas", "in");
 
+        registerChannels();
         server.getEventManager().register(this, new PluginListener());
+    }
+
+    public boolean hasSecret() {
+        return AtlasVelocityProtocol.isValidSecret(secret);
+    }
+
+    public void setSecret(String secret) {
+        this.secret = secret != null ? secret : "";
+    }
+
+    private void loadConfig() {
+        Path configPath = dataDirectory.resolve("config.properties");
+        Properties props = new Properties();
+        try {
+            if (!Files.exists(dataDirectory)) {
+                Files.createDirectories(dataDirectory);
+            }
+            if (!Files.exists(configPath)) {
+                String generated = AtlasVelocityProtocol.generateSecret();
+                props.setProperty("secret", generated);
+                try (OutputStream out = Files.newOutputStream(configPath)) {
+                    props.store(out, "AtlasVelocity shared secret (copy to bungeeSecret in Atlas config.yml)");
+                }
+                this.secret = generated;
+                logger.info("Generated a new shared secret in " + configPath
+                        + ". Copy the 'secret' value to 'bungeeSecret' in each backend server's plugins/Atlas/config.yml.");
+            } else {
+                try (InputStream in = Files.newInputStream(configPath)) {
+                    props.load(in);
+                }
+                this.secret = props.getProperty("secret", "");
+                if (!hasSecret()) {
+                    logger.log(Level.WARNING,
+                            "No 'secret' configured in " + configPath
+                                    + ". All incoming atlas:out plugin messages will be rejected until configured.");
+                }
+            }
+        } catch (IOException e) {
+            this.secret = "";
+            logger.log(Level.SEVERE, "Failed to load " + configPath
+                    + "; all incoming atlas:out plugin messages will be rejected.", e);
+        }
     }
 
     public void registerChannels() {
