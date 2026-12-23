@@ -1,0 +1,376 @@
+package cc.funkemunky.api.bungee;
+
+import cc.funkemunky.api.Atlas;
+import cc.funkemunky.api.bungee.events.BungeeReceiveEvent;
+import cc.funkemunky.api.bungee.objects.BungeePlayer;
+import cc.funkemunky.api.bungee.objects.Version;
+import cc.funkemunky.api.handlers.ForgeHandler;
+import cc.funkemunky.api.reflections.types.WrappedClass;
+import cc.funkemunky.api.utils.RunUtils;
+import cc.funkemunky.api.utils.Tuple;
+import lombok.Getter;
+import org.bukkit.Bukkit;
+import org.bukkit.entity.Player;
+import org.bukkit.plugin.messaging.PluginMessageListener;
+import org.bukkit.scheduler.BukkitTask;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Queue;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.logging.Level;
+
+public class BungeeManager implements PluginMessageListener {
+    private static final int MAX_PENDING_MESSAGES = 256;
+    private static final String BUNGEE_MAIN_CHANNEL = "bungeecord:main";
+
+    @Getter
+    private final String channelOut = "BungeeCord", channelIn = "BungeeCord";
+    @Getter
+    private final String atlasIn = "atlas:in", atlasOut = "atlas:out";
+    @Getter
+    private final Map<UUID, BungeePlayer> bungeePlayers = new HashMap<>();
+    @Getter
+    private final Map<UUID, Version> versionsMap = new ConcurrentHashMap<>();
+    @Getter
+    private boolean isBungee;
+    @Getter
+    private volatile boolean atlasBungeeInstalled;
+    @Getter
+    private final List<String> bungeeServers = Collections.synchronizedList(new ArrayList<>());
+    private BukkitTask serverCheckTask;
+    private volatile boolean receivedHeartbeat;
+    private volatile long lastHeartbeatReceive;
+    private final Queue<Tuple<String, byte[]>> toSend = new ConcurrentLinkedQueue<>();
+    private final String secretOverride;
+    private final IncomingActionHandler actionHandler;
+
+    interface IncomingActionHandler {
+        void onReceiveObjects(Object[] objects, String channel);
+
+        void onReceiveMods(UUID uuid, Map<String, String> mods);
+    }
+
+    private static final IncomingActionHandler DEFAULT_HANDLER = new IncomingActionHandler() {
+        @Override
+        public void onReceiveObjects(Object[] objects, String channel) {
+            Atlas.getInstance().getEventManager().callEvent(new BungeeReceiveEvent(objects, channel));
+        }
+
+        @Override
+        public void onReceiveMods(UUID uuid, Map<String, String> mods) {
+            Player pl = Bukkit.getPlayer(uuid);
+            if (pl != null) {
+                ForgeHandler.runBungeeModChecker(pl, mods);
+            }
+        }
+    };
+
+    public BungeeManager() {
+        this.secretOverride = null;
+        this.actionHandler = DEFAULT_HANDLER;
+
+        boolean spigotBungee;
+        try {
+            val wrappedClass = new WrappedClass(Class.forName("org.spigotmc.SpigotConfig"));
+            Object value = wrappedClass.getFieldByName("bungee").get(null);
+            spigotBungee = Boolean.TRUE.equals(value);
+        } catch (Throwable e) {
+            spigotBungee = false;
+        }
+
+        this.isBungee = spigotBungee && BungeeAPI.bungee;
+        if (!this.isBungee) {
+            return;
+        }
+
+        Bukkit.getMessenger().registerOutgoingPluginChannel(Atlas.getInstance(), channelOut);
+        Bukkit.getMessenger().registerOutgoingPluginChannel(Atlas.getInstance(), atlasOut);
+        Bukkit.getMessenger().registerIncomingPluginChannel(Atlas.getInstance(), channelIn, this);
+        Bukkit.getMessenger().registerIncomingPluginChannel(Atlas.getInstance(), atlasIn, this);
+
+        if (!isAuthenticated()) {
+            Bukkit.getLogger().log(Level.WARNING,
+                    "BungeeCord mode is enabled, but 'bungeeSecret' is not configured in plugins/Atlas/config.yml. "
+                            + "Set it to match the secret in AtlasBungee/AtlasVelocity. "
+                            + "Incoming atlas:in and BungeeCord Forward messages will be rejected until configured.");
+        } else {
+            sendHeartbeat(true);
+        }
+
+        // If no players are online, we'll have to wait to send things
+        serverCheckTask = RunUtils.taskTimerAsync(() -> {
+            if (isAuthenticated()) {
+                if (receivedHeartbeat) {
+                    receivedHeartbeat = false;
+                    sendHeartbeat(true);
+                }
+
+                // If we didn't receive a heartbeat in 8 seconds, we can reasonably assume we don't have AtlasBungee.
+                if (lastHeartbeatReceive > 0L && System.currentTimeMillis() - lastHeartbeatReceive > 8000L) {
+                    atlasBungeeInstalled = false;
+                    Bukkit.getLogger().log(Level.WARNING, "If you are running a BungeeCord server, it is"
+                            + " recommended you also install AtlasBungee for certain features to work. Download it"
+                            + " from: https://github.com/funkemunky/Atlas/releases");
+                }
+            }
+
+            if (!toSend.isEmpty() && !Bukkit.getOnlinePlayers().isEmpty()) {
+                int pending = toSend.size();
+                for (int i = 0; i < pending; i++) {
+                    Tuple<String, byte[]> next = toSend.poll();
+                    if (next == null) break;
+                    sendData(next.two, next.one);
+                }
+            }
+        }, 60, 40);
+    }
+
+    BungeeManager(boolean isBungee, String secret, IncomingActionHandler actionHandler) {
+        this.isBungee = isBungee;
+        this.secretOverride = secret != null ? secret : "";
+        this.actionHandler = actionHandler != null ? actionHandler : DEFAULT_HANDLER;
+    }
+
+    private String getSecret() {
+        return secretOverride != null ? secretOverride : BungeeAPI.bungeeSecret;
+    }
+
+    public boolean isAuthenticated() {
+        return isBungee && BungeeProtocol.isValidSecret(getSecret());
+    }
+
+    public void shutdown() {
+        if (serverCheckTask != null) {
+            serverCheckTask.cancel();
+            serverCheckTask = null;
+        }
+        toSend.clear();
+
+        if (isBungee && Atlas.getInstance() != null && Bukkit.getServer() != null) {
+            Bukkit.getMessenger().unregisterIncomingPluginChannel(Atlas.getInstance(), channelIn, this);
+            Bukkit.getMessenger().unregisterIncomingPluginChannel(Atlas.getInstance(), atlasIn, this);
+            Bukkit.getMessenger().unregisterOutgoingPluginChannel(Atlas.getInstance(), channelOut);
+            Bukkit.getMessenger().unregisterOutgoingPluginChannel(Atlas.getInstance(), atlasOut);
+        }
+    }
+
+    private void sendHeartbeat(boolean reloadChannels) {
+        try {
+            sendSignedAtlasOut(BungeeProtocol.encodeHeartbeat(reloadChannels));
+        } catch (IOException | IllegalArgumentException e) {
+            if (Atlas.debugMode) {
+                e.printStackTrace();
+            }
+        }
+    }
+
+    public void sendSignedAtlasOut(byte[] payload) {
+        sendSignedAtlasOut(null, payload);
+    }
+
+    public void sendSignedAtlasOut(Player player, byte[] payload) {
+        if (!isAuthenticated() || payload == null) return;
+
+        byte[] signed = BungeeProtocol.sign(getSecret(), BungeeProtocol.DOMAIN_ATLAS_OUT, payload);
+        if (player != null) {
+            player.sendPluginMessage(Atlas.getInstance(), atlasOut, signed);
+        } else {
+            sendData(signed, atlasOut);
+        }
+    }
+
+    public void sendData(byte[] data, String out) {
+        if (!isBungee || data == null || out == null) return;
+
+        boolean sent = false;
+        for (Player onlinePlayer : Bukkit.getOnlinePlayers()) {
+            onlinePlayer.sendPluginMessage(Atlas.getInstance(), out, data);
+            sent = true;
+            break;
+        }
+
+        if (!sent && toSend.size() < MAX_PENDING_MESSAGES) {
+            toSend.offer(new Tuple<>(out, data));
+        }
+    }
+
+    public void sendData(byte[] data) {
+        sendData(data, channelOut);
+    }
+
+    public void sendObjects(String server, Object... objects) throws IOException {
+        if (!isAuthenticated() || server == null) return;
+
+        byte[] encodedObjects = BungeeProtocol.encodeObjects(objects);
+        boolean override = server.toLowerCase(Locale.ROOT).contains("override");
+        if (override) {
+            sendSignedAtlasOut(BungeeProtocol.encodeSendObjectsEnvelope(server, encodedObjects));
+            return;
+        }
+
+        byte[] signed = BungeeProtocol.sign(getSecret(), BungeeProtocol.DOMAIN_BUNGEE_FORWARD, encodedObjects);
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        DataOutputStream stream = new DataOutputStream(output);
+        stream.writeUTF("Forward");
+        stream.writeUTF(server);
+        stream.writeUTF("Forward");
+        stream.writeShort(signed.length);
+        stream.write(signed);
+        stream.flush();
+
+        sendData(output.toByteArray(), channelOut);
+    }
+
+    @Override
+    public void onPluginMessageReceived(String channel, Player player, byte[] bytes) {
+        handleIncomingMessage(channel, bytes);
+    }
+
+    boolean handleIncomingMessage(String channel, byte[] bytes) {
+        if (!isBungee || channel == null || bytes == null || bytes.length == 0) {
+            return false;
+        }
+
+        try {
+            if (channel.equals(channelIn) || channel.equals(BUNGEE_MAIN_CHANNEL)) {
+                ByteArrayInputStream bais = new ByteArrayInputStream(bytes);
+                DataInputStream input = new DataInputStream(bais);
+                String type = input.readUTF();
+
+                switch (type) {
+                    case "Forward": {
+                        short rawLen = input.readShort();
+                        if (rawLen <= 0 || rawLen > BungeeProtocol.MAX_ENVELOPE_BYTES || rawLen > bais.available()) {
+                            return false;
+                        }
+
+                        byte[] envelope = new byte[rawLen];
+                        input.readFully(envelope);
+
+                        byte[] verified = BungeeProtocol.verifyAndUnwrap(
+                                getSecret(), BungeeProtocol.DOMAIN_BUNGEE_FORWARD, envelope);
+                        if (verified == null) {
+                            return false;
+                        }
+
+                        Object[] objects = BungeeProtocol.decodeObjects(verified);
+                        actionHandler.onReceiveObjects(objects, type);
+                        return true;
+                    }
+                    case "GetServers": {
+                        String raw = input.readUTF();
+                        if (raw.length() > BungeeProtocol.MAX_GET_SERVERS_LEN) {
+                            return false;
+                        }
+
+                        List<String> servers;
+                        if (raw.isEmpty()) {
+                            servers = Collections.emptyList();
+                        } else {
+                            String[] split = raw.split(", ");
+                            int limit = Math.min(split.length, BungeeProtocol.MAX_SERVERS);
+                            servers = new ArrayList<>(limit);
+                            for (int i = 0; i < limit; i++) {
+                                servers.add(split[i]);
+                            }
+                        }
+
+                        if (Atlas.getInstance() != null) {
+                            Atlas.getInstance().alog(true, "&7Grabbed servers.");
+                        }
+                        synchronized (bungeeServers) {
+                            bungeeServers.clear();
+                            bungeeServers.addAll(servers);
+                        }
+                        return true;
+                    }
+                    default:
+                        return false;
+                }
+            } else if (channel.equals(atlasIn)) {
+                byte[] verified = BungeeProtocol.verifyAndUnwrap(
+                        getSecret(), BungeeProtocol.DOMAIN_ATLAS_IN, bytes);
+                if (verified == null) {
+                    return false;
+                }
+
+                ByteArrayInputStream bais = new ByteArrayInputStream(verified);
+                DataInputStream input = new DataInputStream(bais);
+                String dataType = input.readUTF();
+
+                switch (dataType) {
+                    case "heartbeat": {
+                        atlasBungeeInstalled = true;
+                        lastHeartbeatReceive = System.currentTimeMillis();
+                        receivedHeartbeat = true;
+                        return true;
+                    }
+                    case "mods": {
+                        UUID uuid = new UUID(input.readLong(), input.readLong());
+                        boolean hasMods = input.readBoolean();
+                        if (hasMods) {
+                            int count = input.readInt();
+                            if (count < 0 || count > BungeeProtocol.MAX_MODS || count * 2 > bais.available()) {
+                                return false;
+                            }
+                            Map<String, String> mods = new HashMap<>(count);
+                            for (int i = 0; i < count; i++) {
+                                String modId = input.readUTF();
+                                String version = input.readUTF();
+                                mods.put(modId, version);
+                            }
+                            actionHandler.onReceiveMods(uuid, mods);
+                        }
+                        return true;
+                    }
+                    case "sendObjects": {
+                        String type = input.readUTF();
+                        int len = input.readInt();
+                        if (len < 0 || len > BungeeProtocol.MAX_BODY_BYTES || len > bais.available()) {
+                            return false;
+                        }
+
+                        byte[] objectBytes = new byte[len];
+                        input.readFully(objectBytes);
+
+                        Object[] objects = BungeeProtocol.decodeObjects(objectBytes);
+                        actionHandler.onReceiveObjects(objects, type);
+                        return true;
+                    }
+                    case "version": {
+                        boolean success = input.readBoolean();
+                        int version = input.readInt();
+                        UUID uuid = new UUID(input.readLong(), input.readLong());
+                        String brand = input.readUTF();
+                        boolean legacy = input.readBoolean();
+
+                        if (success) {
+                            versionsMap.put(uuid, new Version(version, brand, legacy));
+                        }
+                        return true;
+                    }
+                    default:
+                        return false;
+                }
+            }
+        } catch (IOException | IllegalArgumentException e) {
+            if (Atlas.debugMode) {
+                e.printStackTrace();
+            }
+        }
+        return false;
+    }
+}
