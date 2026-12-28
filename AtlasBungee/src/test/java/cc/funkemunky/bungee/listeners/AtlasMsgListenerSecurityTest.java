@@ -16,6 +16,7 @@ import java.io.IOException;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -125,9 +126,59 @@ public class AtlasMsgListenerSecurityTest {
         assertNull(AtlasBungeeProtocol.verifyAndUnwrap("", AtlasBungeeProtocol.DOMAIN_ATLAS_OUT, signed));
         assertNull(AtlasBungeeProtocol.verifyAndUnwrap(null, AtlasBungeeProtocol.DOMAIN_ATLAS_OUT, signed));
 
+        assertFalse(AtlasBungeeProtocol.isValidSecret("a"));
+        assertFalse(AtlasBungeeProtocol.isValidSecret("123456789012345"));
+        assertFalse(AtlasBungeeProtocol.isValidSecret("   short   "));
+        assertNull(AtlasBungeeProtocol.verifyAndUnwrap("a", AtlasBungeeProtocol.DOMAIN_ATLAS_OUT, signed));
+        assertNull(AtlasBungeeProtocol.verifyAndUnwrap("123456789012345", AtlasBungeeProtocol.DOMAIN_ATLAS_OUT, signed));
+        assertNull(AtlasBungeeProtocol.verifyAndUnwrap("   short   ", AtlasBungeeProtocol.DOMAIN_ATLAS_OUT, signed));
+
         byte[] tampered = signed.clone();
         tampered[tampered.length - 1] ^= 0x01;
         assertNull(AtlasBungeeProtocol.verifyAndUnwrap(SECRET, AtlasBungeeProtocol.DOMAIN_ATLAS_OUT, tampered));
+    }
+
+    @Test
+    public void testEncodeModsResponseTruncatesToMaxBodyBytes() throws IOException {
+        Map<String, String> oversizedMods = new LinkedHashMap<>();
+        String longVersion = "1.0.0-".repeat(20);
+        for (int i = 0; i < 400; i++) {
+            oversizedMods.put("mod_number_" + i + "_" + longVersion, longVersion);
+        }
+
+        UUID uuid = UUID.randomUUID();
+        byte[] encoded = AtlasBungeeProtocol.encodeModsResponse(uuid, oversizedMods);
+        assertTrue(encoded.length <= AtlasBungeeProtocol.MAX_BODY_BYTES);
+
+        byte[] signed = AtlasBungeeProtocol.sign(SECRET, AtlasBungeeProtocol.DOMAIN_ATLAS_IN, encoded);
+        assertTrue(signed.length <= AtlasBungeeProtocol.MAX_ENVELOPE_BYTES);
+
+        byte[] unwrapped = AtlasBungeeProtocol.verifyAndUnwrap(SECRET, AtlasBungeeProtocol.DOMAIN_ATLAS_IN, signed);
+        assertNotNull(unwrapped);
+
+        DataInputStream dis = new DataInputStream(new ByteArrayInputStream(unwrapped));
+        assertEquals("mods", dis.readUTF());
+        assertEquals(uuid, new UUID(dis.readLong(), dis.readLong()));
+        assertTrue(dis.readBoolean());
+        int count = dis.readInt();
+        assertTrue(count > 0 && count < oversizedMods.size());
+        for (int i = 0; i < count; i++) {
+            dis.readUTF();
+            dis.readUTF();
+        }
+        assertEquals(0, dis.available());
+    }
+
+    @Test
+    public void testParseModDataHandlesMalformedAndNullPayloads() {
+        assertTrue(JoinListener.parseModData(null).getMods().isEmpty());
+        assertTrue(JoinListener.parseModData(new byte[]{}).getMods().isEmpty());
+        assertTrue(JoinListener.parseModData(new byte[]{2, 0, -1}).getMods().isEmpty());
+        assertTrue(JoinListener.parseModData(new byte[]{2, 0, 50, 'a'}).getMods().isEmpty());
+
+        byte[] valid = new byte[]{2, 0, 3, 'f', 'o', 'o', 3, '1', '.', '0'};
+        ModData parsed = JoinListener.parseModData(valid);
+        assertEquals("1.0", parsed.getModsMap().get("foo"));
     }
 
     @Test

@@ -81,14 +81,39 @@ public class BungeeSecurityTest {
         assertFalse(BungeeProtocol.isValidSecret(null));
         assertFalse(BungeeProtocol.isValidSecret(""));
         assertFalse(BungeeProtocol.isValidSecret("   \t\n  "));
+        assertFalse(BungeeProtocol.isValidSecret("a"));
+        assertFalse(BungeeProtocol.isValidSecret("123456789012345"));
+        assertFalse(BungeeProtocol.isValidSecret("   short   "));
 
         assertNull(BungeeProtocol.verifyAndUnwrap(null, BungeeProtocol.DOMAIN_ATLAS_IN, envelope));
         assertNull(BungeeProtocol.verifyAndUnwrap("", BungeeProtocol.DOMAIN_ATLAS_IN, envelope));
         assertNull(BungeeProtocol.verifyAndUnwrap("   ", BungeeProtocol.DOMAIN_ATLAS_IN, envelope));
+        assertNull(BungeeProtocol.verifyAndUnwrap("a", BungeeProtocol.DOMAIN_ATLAS_IN, envelope));
+        assertNull(BungeeProtocol.verifyAndUnwrap("123456789012345", BungeeProtocol.DOMAIN_ATLAS_IN, envelope));
+        assertNull(BungeeProtocol.verifyAndUnwrap("   short   ", BungeeProtocol.DOMAIN_ATLAS_IN, envelope));
 
+        for (String badSecret : new String[]{"", "a", "123456789012345", "   short   "}) {
+            try {
+                BungeeProtocol.sign(badSecret, BungeeProtocol.DOMAIN_ATLAS_OUT, payload);
+                fail("Expected IllegalArgumentException for invalid secret: " + badSecret);
+            } catch (IllegalArgumentException expected) {
+                // ok
+            }
+        }
+    }
+
+    @Test
+    public void testMaxEnvelopeBytesMatchesBukkitLimit() {
+        assertEquals(32766, BungeeProtocol.MAX_ENVELOPE_BYTES);
+        byte[] maxPayload = new byte[BungeeProtocol.MAX_BODY_BYTES];
+        byte[] signed = BungeeProtocol.sign(SECRET, BungeeProtocol.DOMAIN_ATLAS_OUT, maxPayload);
+        assertEquals(BungeeProtocol.MAX_ENVELOPE_BYTES, signed.length);
+        assertArrayEquals(maxPayload, BungeeProtocol.verifyAndUnwrap(SECRET, BungeeProtocol.DOMAIN_ATLAS_OUT, signed));
+
+        byte[] oversizedPayload = new byte[BungeeProtocol.MAX_BODY_BYTES + 1];
         try {
-            BungeeProtocol.sign("", BungeeProtocol.DOMAIN_ATLAS_OUT, payload);
-            fail("Expected IllegalArgumentException for empty secret");
+            BungeeProtocol.sign(SECRET, BungeeProtocol.DOMAIN_ATLAS_OUT, oversizedPayload);
+            fail("Expected IllegalArgumentException for oversized payload");
         } catch (IllegalArgumentException expected) {
             // ok
         }

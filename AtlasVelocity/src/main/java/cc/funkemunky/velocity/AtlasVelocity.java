@@ -15,6 +15,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Properties;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -72,6 +73,10 @@ public class AtlasVelocity {
                 try (OutputStream out = Files.newOutputStream(configPath)) {
                     props.store(out, "AtlasVelocity shared secret (copy to bungeeSecret in Atlas config.yml)");
                 }
+                try {
+                    Files.setPosixFilePermissions(configPath, PosixFilePermissions.fromString("rw-------"));
+                } catch (UnsupportedOperationException | IOException ignored) {
+                }
                 this.secret = generated;
                 logger.info("Generated a new shared secret in " + configPath
                         + ". Copy the 'secret' value to 'bungeeSecret' in each backend server's plugins/Atlas/config.yml.");
@@ -82,7 +87,8 @@ public class AtlasVelocity {
                 this.secret = props.getProperty("secret", "");
                 if (!hasSecret()) {
                     logger.log(Level.WARNING,
-                            "No 'secret' configured in " + configPath
+                            "No valid 'secret' configured (must be at least " + AtlasVelocityProtocol.MIN_SECRET_LENGTH
+                                    + " characters) in " + configPath
                                     + ". All incoming atlas:out plugin messages will be rejected until configured.");
                 }
             }

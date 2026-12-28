@@ -16,8 +16,9 @@ public final class AtlasVelocityProtocol {
     public static final byte[] MAGIC = new byte[]{'A', 'T', 'L', 0x01};
     public static final int MAC_LENGTH = 32;
     public static final int HEADER_LENGTH = MAGIC.length + MAC_LENGTH;
-    public static final int MAX_ENVELOPE_BYTES = 32767;
+    public static final int MAX_ENVELOPE_BYTES = 32766;
     public static final int MAX_BODY_BYTES = MAX_ENVELOPE_BYTES - HEADER_LENGTH;
+    public static final int MIN_SECRET_LENGTH = 16;
 
     public static final String DOMAIN_ATLAS_OUT = "atlas:out";
     public static final String DOMAIN_ATLAS_IN = "atlas:in";
@@ -29,7 +30,7 @@ public final class AtlasVelocityProtocol {
     }
 
     public static boolean isValidSecret(String secret) {
-        return secret != null && !secret.trim().isEmpty();
+        return secret != null && secret.trim().length() >= MIN_SECRET_LENGTH;
     }
 
     public static String generateSecret() {

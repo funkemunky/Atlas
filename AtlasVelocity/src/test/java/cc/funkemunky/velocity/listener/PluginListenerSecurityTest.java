@@ -58,6 +58,13 @@ public class PluginListenerSecurityTest {
         assertNull(AtlasVelocityProtocol.verifyAndUnwrap(WRONG_SECRET, AtlasVelocityProtocol.DOMAIN_ATLAS_OUT, signed));
         assertNull(AtlasVelocityProtocol.verifyAndUnwrap("", AtlasVelocityProtocol.DOMAIN_ATLAS_OUT, signed));
         assertNull(AtlasVelocityProtocol.verifyAndUnwrap(null, AtlasVelocityProtocol.DOMAIN_ATLAS_OUT, signed));
+
+        assertFalse(AtlasVelocityProtocol.isValidSecret("a"));
+        assertFalse(AtlasVelocityProtocol.isValidSecret("123456789012345"));
+        assertFalse(AtlasVelocityProtocol.isValidSecret("   short   "));
+        assertNull(AtlasVelocityProtocol.verifyAndUnwrap("a", AtlasVelocityProtocol.DOMAIN_ATLAS_OUT, signed));
+        assertNull(AtlasVelocityProtocol.verifyAndUnwrap("123456789012345", AtlasVelocityProtocol.DOMAIN_ATLAS_OUT, signed));
+        assertNull(AtlasVelocityProtocol.verifyAndUnwrap("   short   ", AtlasVelocityProtocol.DOMAIN_ATLAS_OUT, signed));
     }
 
     @Test

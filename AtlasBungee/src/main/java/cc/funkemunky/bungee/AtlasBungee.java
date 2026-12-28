@@ -14,6 +14,8 @@ import net.md_5.bungee.config.YamlConfiguration;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.concurrent.Executors;
@@ -65,6 +67,10 @@ public class AtlasBungee extends Plugin {
                 String generated = AtlasBungeeProtocol.generateSecret();
                 config.set("secret", generated);
                 provider.save(config, configFile);
+                try {
+                    Files.setPosixFilePermissions(configFile.toPath(), PosixFilePermissions.fromString("rw-------"));
+                } catch (UnsupportedOperationException | IOException ignored) {
+                }
                 this.secret = generated;
                 getLogger().info("Generated a new shared secret in plugins/AtlasBungee/config.yml. "
                         + "Copy the 'secret' value to 'bungeeSecret' in each backend server's plugins/Atlas/config.yml.");
@@ -73,7 +79,8 @@ public class AtlasBungee extends Plugin {
                 this.secret = config.getString("secret", "");
                 if (!hasSecret()) {
                     getLogger().log(Level.WARNING,
-                            "No 'secret' configured in plugins/AtlasBungee/config.yml. "
+                            "No valid 'secret' configured (must be at least " + AtlasBungeeProtocol.MIN_SECRET_LENGTH
+                                    + " characters) in plugins/AtlasBungee/config.yml. "
                                     + "All incoming atlas:out plugin messages will be rejected until configured.");
                 }
             }

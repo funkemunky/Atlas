@@ -56,7 +56,6 @@ public class BungeeAPI {
         } catch (IOException e) {
             Atlas.getInstance().getLogger().log(Level.WARNING, "Failed to move player to server", e);
             return;
-            return;
         }
         bungeeManager.sendData(stream.toByteArray());
     }
@@ -79,7 +78,6 @@ public class BungeeAPI {
             oStream.flush();
         } catch (IOException e) {
             Atlas.getInstance().getLogger().log(Level.WARNING, "Failed to kick player", e);
-            return;
             return;
         }
 
@@ -148,7 +146,7 @@ public class BungeeAPI {
             byte[] payload = BungeeProtocol.encodeCommand(command);
             bungeeManager.sendSignedAtlasOut(payload);
         } catch (IOException | IllegalArgumentException e) {
-            e.printStackTrace();
+            Atlas.getInstance().getLogger().log(Level.WARNING, "Failed to send command to Bungee", e);
         }
     }
 

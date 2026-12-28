@@ -52,7 +52,9 @@ public class BungeeManager implements PluginMessageListener {
     private final List<String> bungeeServers = Collections.synchronizedList(new ArrayList<>());
     private BukkitTask serverCheckTask;
     private volatile boolean receivedHeartbeat;
+    private volatile boolean warnedMissingAtlasBungee;
     private volatile long lastHeartbeatReceive;
+    private volatile long lastHeartbeatSent;
     private final Queue<Tuple<String, byte[]>> toSend = new ConcurrentLinkedQueue<>();
     private final String secretOverride;
     private final IncomingActionHandler actionHandler;
@@ -78,20 +80,49 @@ public class BungeeManager implements PluginMessageListener {
         }
     };
 
+    private static boolean detectProxyMode() {
+        try {
+            var wrappedClass = new WrappedClass(Class.forName("org.spigotmc.SpigotConfig"));
+            if (Boolean.TRUE.equals(wrappedClass.getFieldByName("bungee").get(null))) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+
+        // Paper 1.19+ Velocity modern forwarding
+        try {
+            Object globalConfig = Class.forName("io.papermc.paper.configuration.GlobalConfiguration")
+                    .getMethod("get").invoke(null);
+            if (globalConfig != null) {
+                Object proxies = globalConfig.getClass().getField("proxies").get(globalConfig);
+                if (proxies != null) {
+                    Object velocity = proxies.getClass().getField("velocity").get(proxies);
+                    if (velocity != null && Boolean.TRUE.equals(velocity.getClass().getField("enabled").get(velocity))) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        // Legacy Paper 1.13-1.18 Velocity forwarding
+        try {
+            Object velocitySupport = Class.forName("com.destroystokyo.paper.PaperConfig")
+                    .getField("velocitySupport").get(null);
+            if (Boolean.TRUE.equals(velocitySupport)) {
+                return true;
+            }
+        } catch (Throwable ignored) {
+        }
+
+        return false;
+    }
+
     public BungeeManager() {
         this.secretOverride = null;
         this.actionHandler = DEFAULT_HANDLER;
 
-        boolean spigotBungee;
-        try {
-            val wrappedClass = new WrappedClass(Class.forName("org.spigotmc.SpigotConfig"));
-            Object value = wrappedClass.getFieldByName("bungee").get(null);
-            spigotBungee = Boolean.TRUE.equals(value);
-        } catch (Throwable e) {
-            spigotBungee = false;
-        }
-
-        this.isBungee = spigotBungee && BungeeAPI.bungee;
+        this.isBungee = detectProxyMode() && BungeeAPI.bungee;
         if (!this.isBungee) {
             return;
         }
@@ -103,7 +134,8 @@ public class BungeeManager implements PluginMessageListener {
 
         if (!isAuthenticated()) {
             Bukkit.getLogger().log(Level.WARNING,
-                    "BungeeCord mode is enabled, but 'bungeeSecret' is not configured in plugins/Atlas/config.yml. "
+                    "BungeeCord mode is enabled, but 'bungeeSecret' is not configured (must be at least "
+                            + BungeeProtocol.MIN_SECRET_LENGTH + " characters) in plugins/Atlas/config.yml. "
                             + "Set it to match the secret in AtlasBungee/AtlasVelocity. "
                             + "Incoming atlas:in and BungeeCord Forward messages will be rejected until configured.");
         } else {
@@ -111,28 +143,34 @@ public class BungeeManager implements PluginMessageListener {
         }
 
         // If no players are online, we'll have to wait to send things
-        serverCheckTask = RunUtils.taskTimerAsync(() -> {
-            if (isAuthenticated()) {
-                if (receivedHeartbeat) {
-                    receivedHeartbeat = false;
-                    sendHeartbeat(true);
-                }
-
-                // If we didn't receive a heartbeat in 8 seconds, we can reasonably assume we don't have AtlasBungee.
-                if (lastHeartbeatReceive > 0L && System.currentTimeMillis() - lastHeartbeatReceive > 8000L) {
-                    atlasBungeeInstalled = false;
-                    Bukkit.getLogger().log(Level.WARNING, "If you are running a BungeeCord server, it is"
-                            + " recommended you also install AtlasBungee for certain features to work. Download it"
-                            + " from: https://github.com/funkemunky/Atlas/releases");
-                }
-            }
-
+        serverCheckTask = RunUtils.taskTimer(() -> {
             if (!toSend.isEmpty() && !Bukkit.getOnlinePlayers().isEmpty()) {
                 int pending = toSend.size();
                 for (int i = 0; i < pending; i++) {
                     Tuple<String, byte[]> next = toSend.poll();
                     if (next == null) break;
                     sendData(next.two, next.one);
+                }
+            }
+
+            if (isAuthenticated() && !Bukkit.getOnlinePlayers().isEmpty()) {
+                if (receivedHeartbeat) {
+                    receivedHeartbeat = false;
+                    warnedMissingAtlasBungee = false;
+                    sendHeartbeat(false);
+                } else if (lastHeartbeatSent == 0L || System.currentTimeMillis() - lastHeartbeatSent > 8000L) {
+                    sendHeartbeat(true);
+                }
+
+                // If we didn't receive a heartbeat in 8 seconds, we can reasonably assume we don't have AtlasBungee.
+                if (atlasBungeeInstalled && lastHeartbeatReceive > 0L && System.currentTimeMillis() - lastHeartbeatReceive > 8000L) {
+                    atlasBungeeInstalled = false;
+                    if (!warnedMissingAtlasBungee) {
+                        warnedMissingAtlasBungee = true;
+                        Bukkit.getLogger().log(Level.WARNING, "If you are running a BungeeCord server, it is"
+                                + " recommended you also install AtlasBungee for certain features to work. Download it"
+                                + " from: https://github.com/funkemunky/Atlas/releases");
+                    }
                 }
             }
         }, 60, 40);
@@ -168,8 +206,12 @@ public class BungeeManager implements PluginMessageListener {
     }
 
     private void sendHeartbeat(boolean reloadChannels) {
+        if (!isAuthenticated()) {
+            return;
+        }
         try {
             sendSignedAtlasOut(BungeeProtocol.encodeHeartbeat(reloadChannels));
+            lastHeartbeatSent = System.currentTimeMillis();
         } catch (IOException | IllegalArgumentException e) {
             if (Atlas.debugMode) {
                 e.printStackTrace();
@@ -231,7 +273,11 @@ public class BungeeManager implements PluginMessageListener {
         stream.write(signed);
         stream.flush();
 
-        sendData(output.toByteArray(), channelOut);
+        byte[] frame = output.toByteArray();
+        if (frame.length > BungeeProtocol.MAX_ENVELOPE_BYTES) {
+            throw new IllegalArgumentException("BungeeCord Forward payload exceeds maximum length: " + frame.length);
+        }
+        sendData(frame, channelOut);
     }
 
     @Override
@@ -314,6 +360,7 @@ public class BungeeManager implements PluginMessageListener {
                 switch (dataType) {
                     case "heartbeat": {
                         atlasBungeeInstalled = true;
+                        warnedMissingAtlasBungee = false;
                         lastHeartbeatReceive = System.currentTimeMillis();
                         receivedHeartbeat = true;
                         return true;

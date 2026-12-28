@@ -5,6 +5,7 @@ import javax.crypto.spec.SecretKeySpec;
 import java.io.ByteArrayOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.io.UTFDataFormatException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -18,8 +19,9 @@ public final class AtlasBungeeProtocol {
     public static final byte[] MAGIC = new byte[]{'A', 'T', 'L', 0x01};
     public static final int MAC_LENGTH = 32;
     public static final int HEADER_LENGTH = MAGIC.length + MAC_LENGTH;
-    public static final int MAX_ENVELOPE_BYTES = 32767;
+    public static final int MAX_ENVELOPE_BYTES = 32766;
     public static final int MAX_BODY_BYTES = MAX_ENVELOPE_BYTES - HEADER_LENGTH;
+    public static final int MIN_SECRET_LENGTH = 16;
     public static final int MAX_MODS = 1024;
 
     public static final String DOMAIN_ATLAS_OUT = "atlas:out";
@@ -32,7 +34,7 @@ public final class AtlasBungeeProtocol {
     }
 
     public static boolean isValidSecret(String secret) {
-        return secret != null && !secret.trim().isEmpty();
+        return secret != null && secret.trim().length() >= MIN_SECRET_LENGTH;
     }
 
     public static String generateSecret() {
@@ -131,17 +133,33 @@ public final class AtlasBungeeProtocol {
             out.writeBoolean(false);
         } else {
             out.writeBoolean(true);
-            int count = Math.min(mods.size(), MAX_MODS);
-            out.writeInt(count);
+            int maxEntriesBytes = MAX_BODY_BYTES - baos.size() - 4;
+            ByteArrayOutputStream entriesStream = new ByteArrayOutputStream();
+            ByteArrayOutputStream entryStream = new ByteArrayOutputStream();
             int written = 0;
             for (Map.Entry<String, String> entry : mods.entrySet()) {
-                if (written >= count) {
+                if (written >= MAX_MODS) {
                     break;
                 }
-                out.writeUTF(entry.getKey() != null ? entry.getKey() : "");
-                out.writeUTF(entry.getValue() != null ? entry.getValue() : "");
+                String key = entry.getKey() != null ? entry.getKey() : "";
+                String value = entry.getValue() != null ? entry.getValue() : "";
+                entryStream.reset();
+                try {
+                    DataOutputStream entryOut = new DataOutputStream(entryStream);
+                    entryOut.writeUTF(key);
+                    entryOut.writeUTF(value);
+                    entryOut.flush();
+                } catch (UTFDataFormatException e) {
+                    continue;
+                }
+                if (entriesStream.size() + entryStream.size() > maxEntriesBytes) {
+                    break;
+                }
+                entryStream.writeTo(entriesStream);
                 written++;
             }
+            out.writeInt(written);
+            out.write(entriesStream.toByteArray());
         }
         out.flush();
         return baos.toByteArray();

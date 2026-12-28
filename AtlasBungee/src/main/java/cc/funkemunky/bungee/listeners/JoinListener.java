@@ -3,6 +3,7 @@ package cc.funkemunky.bungee.listeners;
 import cc.funkemunky.bungee.AtlasBungee;
 import cc.funkemunky.bungee.data.ModData;
 import cc.funkemunky.bungee.data.user.User;
+import cc.funkemunky.bungee.utils.AtlasBungeeProtocol;
 import cc.funkemunky.bungee.utils.asm.Init;
 import net.md_5.bungee.BungeeCord;
 import net.md_5.bungee.UserConnection;
@@ -13,7 +14,7 @@ import net.md_5.bungee.api.plugin.Listener;
 import net.md_5.bungee.event.EventHandler;
 
 import java.lang.reflect.Method;
-import java.util.Arrays;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -88,7 +89,7 @@ public class JoinListener implements Listener {
             UserConnection connection = (UserConnection) event.getSender();
             User user = User.getUser(connection.getUniqueId());
 
-            user.modData = getModData(data);
+            user.modData = parseModData(data);
         }
     }
 
@@ -103,26 +104,27 @@ public class JoinListener implements Listener {
         user.getPlayer().sendData(user.legacy ? "FML|HS" : "fml:handshake", data);
     }
 
-    private ModData getModData(byte[] data)
-    {
+    static ModData parseModData(byte[] data) {
         Map<String, String> mods = new HashMap<>();
+        if (data == null || data.length <= 2) {
+            return new ModData(mods);
+        }
 
         boolean store = false;
         String tempName = null;
 
-        for (int i = 2; i < data.length; store = !store)
-        {
-            int end = i + data[i] + 1;
-            byte[] range = Arrays.copyOfRange(data, i + 1, end);
-
-            String string = new String(range);
-
-            if (store)
-            {
-                mods.put(tempName, string);
+        for (int i = 2; i < data.length && mods.size() < AtlasBungeeProtocol.MAX_MODS; store = !store) {
+            int len = data[i] & 0xFF;
+            int end = i + 1 + len;
+            if (end > data.length) {
+                break;
             }
-            else
-            {
+
+            String string = new String(data, i + 1, len, StandardCharsets.UTF_8);
+
+            if (store) {
+                mods.put(tempName, string);
+            } else {
                 tempName = string;
             }
 
