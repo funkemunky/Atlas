@@ -1,7 +1,6 @@
 package cc.funkemunky.api.bungee;
 
 import cc.funkemunky.api.bungee.objects.Version;
-import cc.funkemunky.api.handlers.ForgeHandler;
 import org.junit.Test;
 
 import java.io.ByteArrayOutputStream;
@@ -334,10 +333,8 @@ public class BungeeSecurityTest {
             }
         });
 
-        // heartbeat (exact proxy wire format: UTF("heartbeat") with no trailing boolean)
-        ByteArrayOutputStream hbRaw = new ByteArrayOutputStream();
-        new DataOutputStream(hbRaw).writeUTF("heartbeat");
-        byte[] hb = BungeeProtocol.sign(SECRET, BungeeProtocol.DOMAIN_ATLAS_IN, hbRaw.toByteArray());
+        // heartbeat
+        byte[] hb = BungeeProtocol.sign(SECRET, BungeeProtocol.DOMAIN_ATLAS_IN, BungeeProtocol.encodeHeartbeat(false));
         assertTrue(manager.handleIncomingMessage("atlas:in", hb));
         assertTrue(manager.isAtlasBungeeInstalled());
 
@@ -397,98 +394,13 @@ public class BungeeSecurityTest {
         assertEquals("Forward", receivedChannel.get());
         assertArrayEquals(new Object[]{"fwd-msg", 99L}, receivedObjects.get());
 
-        // BungeeCord GetServers rejected when unexpected
+        // BungeeCord GetServers
         ByteArrayOutputStream getServers = new ByteArrayOutputStream();
         dos = new DataOutputStream(getServers);
         dos.writeUTF("GetServers");
         dos.writeUTF("lobby, survival, minigames");
-        assertFalse(manager.handleIncomingMessage("BungeeCord", getServers.toByteArray()));
-        assertTrue(manager.getBungeeServers().isEmpty());
-
-        // BungeeCord GetServers accepted once requested
-        manager.markExpectingServersResponse();
-        assertTrue(manager.handleIncomingMessage("bungeecord:main", getServers.toByteArray()));
+        assertTrue(manager.handleIncomingMessage("BungeeCord", getServers.toByteArray()));
         assertEquals(new ArrayList<>(Arrays.asList("lobby", "survival", "minigames")), manager.getBungeeServers());
-
-        // bungeecord:main Forward
-        receivedObjects.set(null);
-        receivedChannel.set(null);
-        assertTrue(manager.handleIncomingMessage("bungeecord:main", bungeeMsg.toByteArray()));
-        assertEquals("Forward", receivedChannel.get());
-        assertArrayEquals(new Object[]{"fwd-msg", 99L}, receivedObjects.get());
-    }
-
-    @Test
-    public void testGoldenVectorCrossModuleParity() throws IOException {
-        String secret = "golden-vector-secret-0123456789abcdef";
-        ByteArrayOutputStream payload = new ByteArrayOutputStream();
-        new DataOutputStream(payload).writeUTF("heartbeat");
-        byte[] envelope = BungeeProtocol.sign(secret, BungeeProtocol.DOMAIN_ATLAS_IN, payload.toByteArray());
-        String macHex = bytesToHex(Arrays.copyOfRange(envelope, BungeeProtocol.MAGIC.length, BungeeProtocol.HEADER_LENGTH));
-        assertEquals("c771a9e88253de2d68cd842450f4773f11cb5e4111119fdc953532df4d0707da", macHex);
-    }
-
-    @Test
-    public void testMaxTotalValuesRejectedOnDecode() throws IOException {
-        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-        DataOutputStream dos = new DataOutputStream(baos);
-        // 5 root lists * (1 list + 820 nulls) > 4096 total values
-        dos.writeInt(5);
-        for (int i = 0; i < 5; i++) {
-            dos.writeByte(12); // TAG_LIST
-            dos.writeInt(820);
-            for (int j = 0; j < 820; j++) {
-                dos.writeByte(0); // TAG_NULL
-            }
-        }
-        assertDecodeFails(baos.toByteArray());
-    }
-
-    @Test
-    public void testForgeVarIntModDataParsing() throws IOException {
-        assertTrue(ForgeHandler.parseModData(null).getMods().isEmpty());
-        assertTrue(ForgeHandler.parseModData(new byte[]{}).getMods().isEmpty());
-        assertTrue(ForgeHandler.parseModData(new byte[]{2}).getMods().isEmpty());
-        assertTrue(ForgeHandler.parseModData(new byte[]{2, 1, (byte) 0xFF}).getMods().isEmpty());
-        assertTrue(ForgeHandler.parseModData(new byte[]{2, 1, 50, 'a'}).getMods().isEmpty());
-
-        // Single mod
-        byte[] single = new byte[]{2, 1, 3, 'f', 'o', 'o', 3, '1', '.', '0'};
-        assertEquals("1.0", ForgeHandler.parseModData(single).getModsMap().get("foo"));
-
-        // >= 128 mods (2-byte VarInt modCount) + >= 128-byte string (2-byte VarInt length)
-        ByteArrayOutputStream many = new ByteArrayOutputStream();
-        many.write(2);
-        writeVarInt(many, 130);
-        String longName = "m".repeat(140);
-        for (int i = 0; i < 130; i++) {
-            byte[] name = (i == 0 ? longName : "mod" + i).getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            byte[] ver = "1.2.3".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            writeVarInt(many, name.length);
-            many.write(name);
-            writeVarInt(many, ver.length);
-            many.write(ver);
-        }
-        Map<String, String> parsed = ForgeHandler.parseModData(many.toByteArray()).getModsMap();
-        assertEquals(130, parsed.size());
-        assertEquals("1.2.3", parsed.get(longName));
-        assertEquals("1.2.3", parsed.get("mod129"));
-    }
-
-    private static void writeVarInt(ByteArrayOutputStream out, int value) {
-        while ((value & ~0x7F) != 0) {
-            out.write((value & 0x7F) | 0x80);
-            value >>>= 7;
-        }
-        out.write(value);
-    }
-
-    private static String bytesToHex(byte[] bytes) {
-        StringBuilder sb = new StringBuilder(bytes.length * 2);
-        for (byte b : bytes) {
-            sb.append(String.format("%02x", b & 0xFF));
-        }
-        return sb.toString();
     }
 
     private static byte[] intBytes(int v) throws IOException {

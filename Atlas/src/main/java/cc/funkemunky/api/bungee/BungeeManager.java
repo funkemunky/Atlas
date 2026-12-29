@@ -53,10 +53,8 @@ public class BungeeManager implements PluginMessageListener {
     private BukkitTask serverCheckTask;
     private volatile boolean receivedHeartbeat;
     private volatile boolean warnedMissingAtlasBungee;
-    private volatile boolean expectingServersResponse;
     private volatile long lastHeartbeatReceive;
     private volatile long lastHeartbeatSent;
-    private volatile long awaitingHeartbeatSince;
     private final Queue<Tuple<String, byte[]>> toSend = new ConcurrentLinkedQueue<>();
     private final String secretOverride;
     private final IncomingActionHandler actionHandler;
@@ -70,10 +68,7 @@ public class BungeeManager implements PluginMessageListener {
     private static final IncomingActionHandler DEFAULT_HANDLER = new IncomingActionHandler() {
         @Override
         public void onReceiveObjects(Object[] objects, String channel) {
-            Atlas atlas = Atlas.getInstance();
-            if (atlas != null && atlas.getEventManager() != null) {
-                atlas.getEventManager().callEvent(new BungeeReceiveEvent(objects, channel));
-            }
+            Atlas.getInstance().getEventManager().callEvent(new BungeeReceiveEvent(objects, channel));
         }
 
         @Override
@@ -149,35 +144,32 @@ public class BungeeManager implements PluginMessageListener {
 
         // If no players are online, we'll have to wait to send things
         serverCheckTask = RunUtils.taskTimer(() -> {
-            if (Bukkit.getOnlinePlayers().isEmpty()) {
-                awaitingHeartbeatSince = 0L;
-                return;
+            if (!toSend.isEmpty() && !Bukkit.getOnlinePlayers().isEmpty()) {
+                int pending = toSend.size();
+                for (int i = 0; i < pending; i++) {
+                    Tuple<String, byte[]> next = toSend.poll();
+                    if (next == null) break;
+                    sendData(next.two, next.one);
+                }
             }
 
-            flushPending();
-
-            if (isAuthenticated()) {
-                long now = System.currentTimeMillis();
+            if (isAuthenticated() && !Bukkit.getOnlinePlayers().isEmpty()) {
                 if (receivedHeartbeat) {
                     receivedHeartbeat = false;
                     warnedMissingAtlasBungee = false;
-                    awaitingHeartbeatSince = 0L;
                     sendHeartbeat(false);
-                } else if (awaitingHeartbeatSince == 0L) {
-                    sendHeartbeat(false);
-                } else if (now - awaitingHeartbeatSince > 8000L) {
-                    // Only expire after waiting >8s while players remained continuously online.
-                    if (atlasBungeeInstalled) {
-                        atlasBungeeInstalled = false;
-                        if (!warnedMissingAtlasBungee) {
-                            warnedMissingAtlasBungee = true;
-                            Bukkit.getLogger().log(Level.WARNING, "If you are running a BungeeCord server, it is"
-                                    + " recommended you also install AtlasBungee for certain features to work. Download it"
-                                    + " from: https://github.com/funkemunky/Atlas/releases");
-                        }
-                    }
-                    if (now - lastHeartbeatSent > 8000L) {
-                        sendHeartbeat(false);
+                } else if (lastHeartbeatSent == 0L || System.currentTimeMillis() - lastHeartbeatSent > 8000L) {
+                    sendHeartbeat(true);
+                }
+
+                // If we didn't receive a heartbeat in 8 seconds, we can reasonably assume we don't have AtlasBungee.
+                if (atlasBungeeInstalled && lastHeartbeatReceive > 0L && System.currentTimeMillis() - lastHeartbeatReceive > 8000L) {
+                    atlasBungeeInstalled = false;
+                    if (!warnedMissingAtlasBungee) {
+                        warnedMissingAtlasBungee = true;
+                        Bukkit.getLogger().log(Level.WARNING, "If you are running a BungeeCord server, it is"
+                                + " recommended you also install AtlasBungee for certain features to work. Download it"
+                                + " from: https://github.com/funkemunky/Atlas/releases");
                     }
                 }
             }
@@ -198,22 +190,12 @@ public class BungeeManager implements PluginMessageListener {
         return isBungee && BungeeProtocol.isValidSecret(getSecret());
     }
 
-    public boolean isAtlasProxyReady() {
-        return isAuthenticated() && atlasBungeeInstalled;
-    }
-
     public void shutdown() {
         if (serverCheckTask != null) {
             serverCheckTask.cancel();
             serverCheckTask = null;
         }
         toSend.clear();
-        versionsMap.clear();
-        bungeeServers.clear();
-        atlasBungeeInstalled = false;
-        receivedHeartbeat = false;
-        awaitingHeartbeatSince = 0L;
-        expectingServersResponse = false;
 
         if (isBungee && Atlas.getInstance() != null && Bukkit.getServer() != null) {
             Bukkit.getMessenger().unregisterIncomingPluginChannel(Atlas.getInstance(), channelIn, this);
@@ -223,108 +205,13 @@ public class BungeeManager implements PluginMessageListener {
         }
     }
 
-    private boolean isListening(Player player, String channel) {
-        if (player == null || channel == null || !player.isOnline()) {
-            return false;
-        }
-        java.util.Set<String> channels = player.getListeningPluginChannels();
-        if (channels == null) {
-            return false;
-        }
-        if (channels.contains(channel)) {
-            return true;
-        }
-        if (channel.equals(channelOut)) {
-            return channels.contains(BUNGEE_MAIN_CHANNEL);
-        }
-        if (channel.equals(BUNGEE_MAIN_CHANNEL)) {
-            return channels.contains(channelOut);
-        }
-        return false;
-    }
-
-    private boolean sendOverListeningPlayer(byte[] data, String out) {
-        for (Player onlinePlayer : Bukkit.getOnlinePlayers()) {
-            if (isListening(onlinePlayer, out)) {
-                onlinePlayer.sendPluginMessage(Atlas.getInstance(), out, data);
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private void flushPending() {
-        int pending = toSend.size();
-        for (int i = 0; i < pending; i++) {
-            Tuple<String, byte[]> next = toSend.poll();
-            if (next == null) {
-                break;
-            }
-            if (!sendOverListeningPlayer(next.two, next.one) && toSend.size() < MAX_PENDING_MESSAGES) {
-                toSend.offer(next);
-            }
-        }
-    }
-
-    public void onPlayerRegisterChannel(Player player, String channel) {
-        if (!isBungee || player == null || channel == null) {
-            return;
-        }
-        if (channel.equals(atlasOut)) {
-            flushPending();
-            if (isAuthenticated()) {
-                if (!atlasBungeeInstalled && awaitingHeartbeatSince == 0L) {
-                    sendHeartbeat(false);
-                }
-                if (isAtlasProxyReady() && !versionsMap.containsKey(player.getUniqueId())) {
-                    try {
-                        byte[] payload = BungeeProtocol.encodeUuidRequest("version", player.getUniqueId());
-                        sendSignedAtlasOut(player, payload);
-                    } catch (IOException | IllegalArgumentException ignored) {
-                    }
-                }
-            }
-        } else if (channel.equals(channelOut) || channel.equals(BUNGEE_MAIN_CHANNEL)) {
-            flushPending();
-        }
-    }
-
-    public void requestServers() {
-        if (!isBungee) {
-            return;
-        }
-        try {
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            DataOutputStream out = new DataOutputStream(baos);
-            out.writeUTF("GetServers");
-            out.flush();
-            expectingServersResponse = true;
-            sendData(baos.toByteArray(), channelOut);
-        } catch (IOException e) {
-            if (Atlas.debugMode) {
-                e.printStackTrace();
-            }
-        }
-    }
-
-    void markExpectingServersResponse() {
-        this.expectingServersResponse = true;
-    }
-
     private void sendHeartbeat(boolean reloadChannels) {
         if (!isAuthenticated()) {
             return;
         }
         try {
-            byte[] signed = BungeeProtocol.sign(getSecret(), BungeeProtocol.DOMAIN_ATLAS_OUT,
-                    BungeeProtocol.encodeHeartbeat(reloadChannels));
-            if (sendOverListeningPlayer(signed, atlasOut)) {
-                long now = System.currentTimeMillis();
-                lastHeartbeatSent = now;
-                if (awaitingHeartbeatSince == 0L) {
-                    awaitingHeartbeatSince = now;
-                }
-            }
+            sendSignedAtlasOut(BungeeProtocol.encodeHeartbeat(reloadChannels));
+            lastHeartbeatSent = System.currentTimeMillis();
         } catch (IOException | IllegalArgumentException e) {
             if (Atlas.debugMode) {
                 e.printStackTrace();
@@ -340,7 +227,7 @@ public class BungeeManager implements PluginMessageListener {
         if (!isAuthenticated() || payload == null) return;
 
         byte[] signed = BungeeProtocol.sign(getSecret(), BungeeProtocol.DOMAIN_ATLAS_OUT, payload);
-        if (isListening(player, atlasOut)) {
+        if (player != null) {
             player.sendPluginMessage(Atlas.getInstance(), atlasOut, signed);
         } else {
             sendData(signed, atlasOut);
@@ -350,7 +237,14 @@ public class BungeeManager implements PluginMessageListener {
     public void sendData(byte[] data, String out) {
         if (!isBungee || data == null || out == null) return;
 
-        if (!sendOverListeningPlayer(data, out) && toSend.size() < MAX_PENDING_MESSAGES) {
+        boolean sent = false;
+        for (Player onlinePlayer : Bukkit.getOnlinePlayers()) {
+            onlinePlayer.sendPluginMessage(Atlas.getInstance(), out, data);
+            sent = true;
+            break;
+        }
+
+        if (!sent && toSend.size() < MAX_PENDING_MESSAGES) {
             toSend.offer(new Tuple<>(out, data));
         }
     }
@@ -363,11 +257,8 @@ public class BungeeManager implements PluginMessageListener {
         if (!isAuthenticated() || server == null) return;
 
         byte[] encodedObjects = BungeeProtocol.encodeObjects(objects);
-        boolean override = server.toLowerCase(Locale.ROOT).contains("override") && server.contains("_");
+        boolean override = server.toLowerCase(Locale.ROOT).contains("override");
         if (override) {
-            if (!isAtlasProxyReady()) {
-                return;
-            }
             sendSignedAtlasOut(BungeeProtocol.encodeSendObjectsEnvelope(server, encodedObjects));
             return;
         }
@@ -426,10 +317,6 @@ public class BungeeManager implements PluginMessageListener {
                         return true;
                     }
                     case "GetServers": {
-                        if (!expectingServersResponse) {
-                            return false;
-                        }
-                        expectingServersResponse = false;
                         String raw = input.readUTF();
                         if (raw.length() > BungeeProtocol.MAX_GET_SERVERS_LEN) {
                             return false;
@@ -447,7 +334,7 @@ public class BungeeManager implements PluginMessageListener {
                             }
                         }
 
-                        if (Atlas.debugMode && Atlas.getInstance() != null) {
+                        if (Atlas.getInstance() != null) {
                             Atlas.getInstance().alog(true, "&7Grabbed servers.");
                         }
                         synchronized (bungeeServers) {
@@ -474,7 +361,6 @@ public class BungeeManager implements PluginMessageListener {
                     case "heartbeat": {
                         atlasBungeeInstalled = true;
                         warnedMissingAtlasBungee = false;
-                        awaitingHeartbeatSince = 0L;
                         lastHeartbeatReceive = System.currentTimeMillis();
                         receivedHeartbeat = true;
                         return true;

@@ -16,11 +16,7 @@ import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
-import java.util.Collections;
-import java.util.HashSet;
-import java.util.Locale;
 import java.util.Properties;
-import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 
@@ -35,10 +31,8 @@ public class AtlasVelocity {
 
     public static AtlasVelocity INSTANCE;
 
-    private volatile MinecraftChannelIdentifier incoming, outgoing;
-    private volatile String secret = "";
-    private volatile boolean allowRemoteCommands = false;
-    private volatile Set<String> allowedCommandServers = Collections.emptySet();
+    private MinecraftChannelIdentifier incoming, outgoing;
+    private String secret = "";
 
     @Inject
     public AtlasVelocity(ProxyServer server, Logger logger, @DataDirectory Path dataDirectory) {
@@ -66,17 +60,6 @@ public class AtlasVelocity {
         this.secret = secret != null ? secret : "";
     }
 
-    public boolean isCommandServerAllowed(String serverName) {
-        if (!allowRemoteCommands) {
-            return false;
-        }
-        Set<String> allowed = this.allowedCommandServers;
-        if (allowed.isEmpty()) {
-            return true;
-        }
-        return serverName != null && allowed.contains(serverName.toLowerCase(Locale.ROOT));
-    }
-
     private void loadConfig() {
         Path configPath = dataDirectory.resolve("config.properties");
         Properties props = new Properties();
@@ -87,18 +70,14 @@ public class AtlasVelocity {
             if (!Files.exists(configPath)) {
                 String generated = AtlasVelocityProtocol.generateSecret();
                 props.setProperty("secret", generated);
-                props.setProperty("allowRemoteCommands", "false");
-                props.setProperty("allowedCommandServers", "");
-                try {
-                    Files.createFile(configPath, PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")));
-                } catch (UnsupportedOperationException ignored) {
-                }
                 try (OutputStream out = Files.newOutputStream(configPath)) {
                     props.store(out, "AtlasVelocity shared secret (copy to bungeeSecret in Atlas config.yml)");
                 }
+                try {
+                    Files.setPosixFilePermissions(configPath, PosixFilePermissions.fromString("rw-------"));
+                } catch (UnsupportedOperationException | IOException ignored) {
+                }
                 this.secret = generated;
-                this.allowRemoteCommands = false;
-                this.allowedCommandServers = Collections.emptySet();
                 logger.info("Generated a new shared secret in " + configPath
                         + ". Copy the 'secret' value to 'bungeeSecret' in each backend server's plugins/Atlas/config.yml.");
             } else {
@@ -106,16 +85,6 @@ public class AtlasVelocity {
                     props.load(in);
                 }
                 this.secret = props.getProperty("secret", "");
-                this.allowRemoteCommands = Boolean.parseBoolean(props.getProperty("allowRemoteCommands", "false").trim());
-                String rawAllowed = props.getProperty("allowedCommandServers", "");
-                Set<String> parsedAllowed = new HashSet<>();
-                for (String part : rawAllowed.split(",")) {
-                    String trimmed = part.trim();
-                    if (!trimmed.isEmpty()) {
-                        parsedAllowed.add(trimmed.toLowerCase(Locale.ROOT));
-                    }
-                }
-                this.allowedCommandServers = Collections.unmodifiableSet(parsedAllowed);
                 if (!hasSecret()) {
                     logger.log(Level.WARNING,
                             "No valid 'secret' configured (must be at least " + AtlasVelocityProtocol.MIN_SECRET_LENGTH
@@ -123,10 +92,8 @@ public class AtlasVelocity {
                                     + ". All incoming atlas:out plugin messages will be rejected until configured.");
                 }
             }
-        } catch (Exception e) {
+        } catch (IOException e) {
             this.secret = "";
-            this.allowRemoteCommands = false;
-            this.allowedCommandServers = Collections.emptySet();
             logger.log(Level.SEVERE, "Failed to load " + configPath
                     + "; all incoming atlas:out plugin messages will be rejected.", e);
         }

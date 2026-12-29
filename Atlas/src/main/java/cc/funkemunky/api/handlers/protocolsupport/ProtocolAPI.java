@@ -7,13 +7,13 @@ import cc.funkemunky.api.utils.Init;
 import cc.funkemunky.api.utils.Instance;
 import org.bukkit.Bukkit;
 
+import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 @Init
 public class ProtocolAPI {
 
-    public Map<String, Integer> protocolVersionByIP = new ConcurrentHashMap<>();
+    public Map<String, Integer> protocolVersionByIP = new HashMap<>();
 
     public static Protocol INSTANCE;
     @Instance

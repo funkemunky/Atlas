@@ -1,16 +1,13 @@
 
 package cc.funkemunky.api;
 
-import cc.funkemunky.api.bungee.BungeeAPI;
 import cc.funkemunky.api.bungee.BungeeManager;
-import cc.funkemunky.api.bungee.BungeeProtocol;
 import cc.funkemunky.api.commands.FunkeCommandManager;
 import cc.funkemunky.api.commands.ancmd.CommandManager;
 import cc.funkemunky.api.commands.impl.AtlasCommand;
 import cc.funkemunky.api.events.AtlasListener;
 import cc.funkemunky.api.events.EventManager;
 import cc.funkemunky.api.events.impl.TickEvent;
-import cc.funkemunky.api.handlers.ForgeHandler;
 import cc.funkemunky.api.handlers.PluginLoaderHandler;
 import cc.funkemunky.api.metrics.Metrics;
 import cc.funkemunky.api.profiling.BaseProfiler;
@@ -49,8 +46,6 @@ import org.bukkit.scheduler.BukkitRunnable;
 
 import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.attribute.PosixFilePermission;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.logging.Level;
@@ -168,29 +163,9 @@ public class Atlas extends JavaPlugin {
         Bukkit.getWorlds().forEach(w -> worldInfoMap.put(w.getUID(), new WorldInfo(w)));
 
         bungeeManager = new BungeeManager();
-        checkConfigSecretPermissions();
 
         alog(Color.Green + "Successfully loaded Atlas and its utilities!");
         done = true;
-    }
-
-    private void checkConfigSecretPermissions() {
-        if (!BungeeProtocol.isValidSecret(BungeeAPI.bungeeSecret)) {
-            return;
-        }
-        try {
-            File configFile = new File(getDataFolder(), "config.yml");
-            if (!configFile.exists()) {
-                return;
-            }
-            Set<PosixFilePermission> perms = Files.getPosixFilePermissions(configFile.toPath());
-            if (perms.contains(PosixFilePermission.OTHERS_READ) || perms.contains(PosixFilePermission.GROUP_READ)) {
-                getLogger().log(Level.WARNING,
-                        "plugins/Atlas/config.yml contains 'bungeeSecret' and is group- or world-readable. "
-                                + "Consider restricting permissions (e.g., chmod 600 plugins/Atlas/config.yml).");
-            }
-        } catch (UnsupportedOperationException | IOException ignored) {
-        }
     }
 
     public void onDisable() {
@@ -200,7 +175,6 @@ public class Atlas extends JavaPlugin {
         if (bungeeManager != null) {
             bungeeManager.shutdown();
         }
-        ForgeHandler.clearMods();
         packetProcessor.shutdown();
 
         eventManager.clearAllRegistered();
