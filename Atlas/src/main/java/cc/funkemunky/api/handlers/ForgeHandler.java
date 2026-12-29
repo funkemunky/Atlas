@@ -1,6 +1,8 @@
 package cc.funkemunky.api.handlers;
 
 import cc.funkemunky.api.Atlas;
+import cc.funkemunky.api.bungee.BungeeManager;
+import cc.funkemunky.api.bungee.BungeeProtocol;
 import cc.funkemunky.api.tinyprotocol.api.ProtocolVersion;
 import cc.funkemunky.api.utils.ConfigSetting;
 import cc.funkemunky.api.utils.Init;
@@ -13,11 +15,8 @@ import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.plugin.messaging.PluginMessageListener;
 import org.bukkit.scheduler.BukkitRunnable;
 
-import java.io.ByteArrayOutputStream;
-import java.io.DataOutputStream;
 import java.io.IOException;
-import java.io.ObjectOutputStream;
-import java.util.Arrays;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -81,6 +80,9 @@ public class ForgeHandler implements Listener, PluginMessageListener {
     @Override
     public void onPluginMessageReceived(String channel, Player player, byte[] data)
     {
+        if (data == null || data.length == 0) {
+            return;
+        }
         // ModList has ID 2
         if (data[0] == 2)
         {
@@ -98,26 +100,27 @@ public class ForgeHandler implements Listener, PluginMessageListener {
      * @param data The input data
      * @return A ModData object
      */
-    private ModData getModData(byte[] data)
-    {
+    private ModData getModData(byte[] data) {
         Map<String, String> mods = new HashMap<>();
+        if (data == null || data.length <= 2) {
+            return new ModData(mods);
+        }
 
         boolean store = false;
         String tempName = null;
 
-        for (int i = 2; i < data.length; store = !store)
-        {
-            int end = i + data[i] + 1;
-            byte[] range = Arrays.copyOfRange(data, i + 1, end);
-
-            String string = new String(range);
-
-            if (store)
-            {
-                mods.put(tempName, string);
+        for (int i = 2; i < data.length && mods.size() < BungeeProtocol.MAX_MODS; store = !store) {
+            int len = data[i] & 0xFF;
+            int end = i + 1 + len;
+            if (end > data.length) {
+                break;
             }
-            else
-            {
+
+            String string = new String(data, i + 1, len, StandardCharsets.UTF_8);
+
+            if (store) {
+                mods.put(tempName, string);
+            } else {
                 tempName = string;
             }
 
@@ -142,17 +145,12 @@ public class ForgeHandler implements Listener, PluginMessageListener {
     }
 
     private void queryBungeeMods(Player player) {
-        if(Atlas.getInstance().getBungeeManager().isBungee()) {
+        BungeeManager bungeeManager = Atlas.getInstance() != null ? Atlas.getInstance().getBungeeManager() : null;
+        if (player != null && bungeeManager != null && bungeeManager.isAuthenticated()) {
             try {
-                ByteArrayOutputStream bytesOut = new ByteArrayOutputStream();
-                ObjectOutputStream output = new ObjectOutputStream(bytesOut);
-
-                output.writeUTF("mods");
-                output.writeObject(player.getUniqueId());
-                output.close();
-
-                player.sendPluginMessage(Atlas.getInstance(), "atlas:out", bytesOut.toByteArray());
-            } catch (IOException e) {
+                byte[] payload = BungeeProtocol.encodeUuidRequest("mods", player.getUniqueId());
+                bungeeManager.sendSignedAtlasOut(player, payload);
+            } catch (IOException | IllegalArgumentException e) {
                 e.printStackTrace();
             }
         }

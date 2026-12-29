@@ -9,7 +9,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           java-version: 21.0
           cache: maven
@@ -22,21 +22,21 @@ jobs:
           key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
           restore-keys: ${{ runner.os }}-m2-
       - name: Compile
-        run: mvn -B clean package -DskipTests
+        run: mvn -B clean package
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Upload Atlas
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: AtlasBukkit
           path: AtlasBukkit/target/AtlasBukkit-*.jar
       - name:  Upload AtlasBungee
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: AtlasBungee
           path: AtlasBungee/target/AtlasBungee-*.jar
       - name: Upload AtlasVelocity
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: AtlasVelocity
           path: AtlasVelocity/target/AtlasVelocity-*.jar

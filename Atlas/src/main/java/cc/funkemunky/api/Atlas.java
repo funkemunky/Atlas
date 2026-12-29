@@ -172,6 +172,9 @@ public class Atlas extends JavaPlugin {
         alog(Color.Gray + "Unloading all Atlas hooks...");
         HandlerList.unregisterAll(this);
         Bukkit.getScheduler().cancelTasks(this);
+        if (bungeeManager != null) {
+            bungeeManager.shutdown();
+        }
         packetProcessor.shutdown();
 
         eventManager.clearAllRegistered();
@@ -481,6 +484,9 @@ public class Atlas extends JavaPlugin {
                                 plugin.saveConfig();
                             } else {
                                 Object configObj = config.get((!setting.path().isEmpty() ? setting.path() + "." : "") + name);
+                                if (field.getField().getType() == String.class && configObj != null && !(configObj instanceof String)) {
+                                    configObj = String.valueOf(configObj);
+                                }
                                 alog(true, "&7Set field to value &e%s&7.",
                                         (setting.hide() ? "HIDDEN" : configObj));
                                 field.set(obj, configObj);
