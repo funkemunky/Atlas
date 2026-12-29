@@ -13,9 +13,9 @@ import lombok.Getter;
 import org.bukkit.entity.Player;
 
 import java.net.SocketAddress;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class TinyProtocolHandler {
     @Getter
@@ -24,7 +24,7 @@ public class TinyProtocolHandler {
     public boolean paused = false;
 
     public static boolean legacyListeners = false;
-    public static Map<UUID, Integer> bungeeVersionCache = new HashMap<>();
+    public static Map<UUID, Integer> bungeeVersionCache = new ConcurrentHashMap<>();
 
     public TinyProtocolHandler() {
         // 1.8+ and 1.7 NMS have different class paths for their libraries used. This is why we have to separate the two.

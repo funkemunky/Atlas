@@ -8,6 +8,7 @@ import cc.funkemunky.bungee.utils.asm.Init;
 import net.md_5.bungee.BungeeCord;
 import net.md_5.bungee.UserConnection;
 import net.md_5.bungee.api.connection.ProxiedPlayer;
+import net.md_5.bungee.api.event.PlayerDisconnectEvent;
 import net.md_5.bungee.api.event.PluginMessageEvent;
 import net.md_5.bungee.api.event.PostLoginEvent;
 import net.md_5.bungee.api.plugin.Listener;
@@ -74,7 +75,15 @@ public class JoinListener implements Listener {
     }
 
     @EventHandler
+    public void onDisconnect(PlayerDisconnectEvent event) {
+        User.removeUser(event.getPlayer().getUniqueId());
+    }
+
+    @EventHandler
     public void onPME(PluginMessageEvent event) {
+        if (isForgeSupport) {
+            return;
+        }
         if (!(event.getSender() instanceof UserConnection)) {
             return;
         }
@@ -84,11 +93,12 @@ public class JoinListener implements Listener {
         }
         byte[] data = event.getData();
         // ModList has ID 2
-        if (data != null && data.length > 0 && data[0] == 2)
-        {
+        if (data != null && data.length > 0 && data[0] == 2) {
             UserConnection connection = (UserConnection) event.getSender();
             User user = User.getUser(connection.getUniqueId());
-
+            if (user.modData != null) {
+                return;
+            }
             user.modData = parseModData(data);
         }
     }
@@ -99,36 +109,59 @@ public class JoinListener implements Listener {
      * @param user The player to send the packet to
      * @param data The data to send with the packet
      */
-    private static void sendFmlPacket(User user, byte... data)
-    {
-        user.getPlayer().sendData(user.legacy ? "FML|HS" : "fml:handshake", data);
+    private static void sendFmlPacket(User user, byte... data) {
+        ProxiedPlayer player = user != null ? user.getPlayer() : null;
+        if (player == null) {
+            return;
+        }
+        player.sendData(user.legacy ? "FML|HS" : "fml:handshake", data);
+    }
+
+    private static int readVarInt(byte[] data, int[] pos) {
+        int numRead = 0;
+        int result = 0;
+        int currentByte;
+        do {
+            if (pos[0] >= data.length || numRead >= 5) {
+                return -1;
+            }
+            currentByte = data[pos[0]++] & 0xFF;
+            int value = currentByte & 0x7F;
+            result |= (value << (7 * numRead));
+            numRead++;
+        } while ((currentByte & 0x80) != 0);
+        return result < 0 ? -1 : result;
     }
 
     static ModData parseModData(byte[] data) {
         Map<String, String> mods = new HashMap<>();
-        if (data == null || data.length <= 2) {
+        if (data == null || data.length < 2 || data[0] != 2) {
             return new ModData(mods);
         }
 
-        boolean store = false;
-        String tempName = null;
+        int[] pos = new int[]{1};
+        int modCount = readVarInt(data, pos);
+        if (modCount <= 0) {
+            return new ModData(mods);
+        }
 
-        for (int i = 2; i < data.length && mods.size() < AtlasBungeeProtocol.MAX_MODS; store = !store) {
-            int len = data[i] & 0xFF;
-            int end = i + 1 + len;
-            if (end > data.length) {
+        int limit = Math.min(modCount, AtlasBungeeProtocol.MAX_MODS);
+        for (int i = 0; i < limit; i++) {
+            int nameLen = readVarInt(data, pos);
+            if (nameLen < 0 || nameLen > data.length - pos[0]) {
                 break;
             }
+            String modId = new String(data, pos[0], nameLen, StandardCharsets.UTF_8);
+            pos[0] += nameLen;
 
-            String string = new String(data, i + 1, len, StandardCharsets.UTF_8);
-
-            if (store) {
-                mods.put(tempName, string);
-            } else {
-                tempName = string;
+            int verLen = readVarInt(data, pos);
+            if (verLen < 0 || verLen > data.length - pos[0]) {
+                break;
             }
+            String version = new String(data, pos[0], verLen, StandardCharsets.UTF_8);
+            pos[0] += verLen;
 
-            i = end;
+            mods.put(modId, version);
         }
 
         return new ModData(mods);

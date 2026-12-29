@@ -4,34 +4,39 @@ import cc.funkemunky.bungee.data.ModData;
 import net.md_5.bungee.BungeeCord;
 import net.md_5.bungee.api.connection.ProxiedPlayer;
 
-import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class User {
 
-    private static Map<UUID, User> users = new HashMap<>();
+    private static final Map<UUID, User> users = new ConcurrentHashMap<>();
 
-    public ModData modData;
+    public volatile ModData modData;
     public final UUID uuid;
-    private ProxiedPlayer player;
-    public int version;
-    public String brand;
-    public boolean legacy;
+    public volatile int version;
+    public volatile String brand;
+    public volatile boolean legacy;
 
     public User(UUID uuid) {
         this.uuid = uuid;
     }
 
     public ProxiedPlayer getPlayer() {
-        if(player != null) {
-            return player;
-        }
-
-        return this.player = BungeeCord.getInstance().getPlayer(uuid);
+        return BungeeCord.getInstance().getPlayer(uuid);
     }
 
     public static User getUser(UUID uuid) {
         return users.computeIfAbsent(uuid, User::new);
+    }
+
+    public static User getExistingUser(UUID uuid) {
+        return uuid != null ? users.get(uuid) : null;
+    }
+
+    public static void removeUser(UUID uuid) {
+        if (uuid != null) {
+            users.remove(uuid);
+        }
     }
 }

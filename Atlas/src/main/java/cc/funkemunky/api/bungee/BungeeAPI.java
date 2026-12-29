@@ -23,7 +23,7 @@ public class BungeeAPI {
     public static boolean bungee = true;
 
     @ConfigSetting(name = "bungeeSecret", hide = true)
-    public static String bungeeSecret = "";
+    public static volatile String bungeeSecret = "";
 
     public static void broadcastMessage(String message) {
         broadcastMessage(message, "");
@@ -31,7 +31,7 @@ public class BungeeAPI {
 
     public static void broadcastMessage(String message, String permission) {
         BungeeManager bungeeManager = Atlas.getInstance() != null ? Atlas.getInstance().getBungeeManager() : null;
-        if (bungeeManager == null || !bungeeManager.isAuthenticated()) return;
+        if (bungeeManager == null || !bungeeManager.isAtlasProxyReady()) return;
 
         try {
             byte[] payload = BungeeProtocol.encodeBroadcast(message, permission);
@@ -140,7 +140,7 @@ public class BungeeAPI {
 
     public static void sendCommand(String command) {
         BungeeManager bungeeManager = Atlas.getInstance() != null ? Atlas.getInstance().getBungeeManager() : null;
-        if (command == null || bungeeManager == null || !bungeeManager.isAuthenticated()) return;
+        if (command == null || bungeeManager == null || !bungeeManager.isAtlasProxyReady()) return;
 
         try {
             byte[] payload = BungeeProtocol.encodeCommand(command);

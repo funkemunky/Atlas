@@ -14,6 +14,7 @@ import net.md_5.bungee.api.connection.Server;
 import net.md_5.bungee.api.event.PluginMessageEvent;
 import net.md_5.bungee.api.plugin.Listener;
 import net.md_5.bungee.event.EventHandler;
+import net.md_5.bungee.event.EventPriority;
 
 import java.io.ByteArrayInputStream;
 import java.io.DataInputStream;
@@ -23,6 +24,7 @@ import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Supplier;
+import java.util.logging.Level;
 
 @Init
 public class AtlasMsgListener implements Listener {
@@ -41,18 +43,19 @@ public class AtlasMsgListener implements Listener {
 
         void broadcastWithPermission(String message, String permission);
 
-        User getUser(UUID uuid);
+        User getOrCreateUser(UUID uuid);
 
-        void dispatchConsoleCommand(String command);
+        User getExistingUser(UUID uuid);
+
+        boolean isCommandAllowed(String originServer);
+
+        void dispatchConsoleCommand(String originServer, String command);
     }
 
     private static final ProxyActions DEFAULT_ACTIONS = new ProxyActions() {
         @Override
         public void reloadChannels() {
-            BungeeCord.getInstance().unregisterChannel(AtlasBungee.INSTANCE.outChannel);
-            BungeeCord.getInstance().unregisterChannel(AtlasBungee.INSTANCE.inChannel);
-            BungeeCord.getInstance().registerChannel(AtlasBungee.INSTANCE.outChannel);
-            BungeeCord.getInstance().registerChannel(AtlasBungee.INSTANCE.inChannel);
+            // Channels are registered once at proxy startup; never unregister on live Netty threads.
         }
 
         @Override
@@ -87,12 +90,26 @@ public class AtlasMsgListener implements Listener {
         }
 
         @Override
-        public User getUser(UUID uuid) {
+        public User getOrCreateUser(UUID uuid) {
             return User.getUser(uuid);
         }
 
         @Override
-        public void dispatchConsoleCommand(String command) {
+        public User getExistingUser(UUID uuid) {
+            return User.getExistingUser(uuid);
+        }
+
+        @Override
+        public boolean isCommandAllowed(String originServer) {
+            return AtlasBungee.INSTANCE != null && AtlasBungee.INSTANCE.isCommandServerAllowed(originServer);
+        }
+
+        @Override
+        public void dispatchConsoleCommand(String originServer, String command) {
+            if (AtlasBungee.INSTANCE != null) {
+                AtlasBungee.INSTANCE.getLogger().log(Level.INFO,
+                        "Dispatching remote console command from server '" + originServer + "': " + command);
+            }
             ProxyServer.getInstance().getPluginManager()
                     .dispatchCommand(BungeeCord.getInstance().getConsole(), command);
         }
@@ -127,7 +144,7 @@ public class AtlasMsgListener implements Listener {
         this.actions = actions;
     }
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.LOWEST)
     public void onEvent(PluginMessageEvent event) {
         String tag = event.getTag();
         if (tag == null) {
@@ -143,7 +160,7 @@ public class AtlasMsgListener implements Listener {
                 String brand = new String(data, StandardCharsets.UTF_8);
 
                 ProxiedPlayer player = (ProxiedPlayer) event.getSender();
-                User user = actions.getUser(player.getUniqueId());
+                User user = actions.getOrCreateUser(player.getUniqueId());
                 if (user != null) {
                     user.brand = brand;
                     user.legacy = !tag.contains(":");
@@ -204,10 +221,11 @@ public class AtlasMsgListener implements Listener {
                     byte[] objectPayload = new byte[len];
                     inputStream.readFully(objectPayload);
 
-                    if (!serverField.contains("_")) {
+                    int sep = serverField.lastIndexOf('_');
+                    if (sep <= 0) {
                         return;
                     }
-                    String server = serverField.split("_", 2)[0];
+                    String server = serverField.substring(0, sep);
 
                     byte[] forwardPayload = AtlasBungeeProtocol.encodeSendObjectsForward(serverField, objectPayload);
                     byte[] signed = AtlasBungeeProtocol.sign(
@@ -235,8 +253,8 @@ public class AtlasMsgListener implements Listener {
                 }
                 case "version": {
                     UUID uuid = new UUID(inputStream.readLong(), inputStream.readLong());
-                    User user = actions.getUser(uuid);
-                    if (user == null) {
+                    User user = actions.getExistingUser(uuid);
+                    if (user == null || user.version <= 0) {
                         return;
                     }
 
@@ -251,7 +269,7 @@ public class AtlasMsgListener implements Listener {
                 }
                 case "mods": {
                     UUID uuid = new UUID(inputStream.readLong(), inputStream.readLong());
-                    User user = actions.getUser(uuid);
+                    User user = actions.getExistingUser(uuid);
                     if (user == null) {
                         return;
                     }
@@ -267,7 +285,21 @@ public class AtlasMsgListener implements Listener {
                 }
                 case "commandBungee": {
                     String command = inputStream.readUTF();
-                    actions.dispatchConsoleCommand(command);
+                    if (command.trim().isEmpty()) {
+                        return;
+                    }
+                    String originServer = senderServer.getInfo() != null
+                            ? senderServer.getInfo().getName()
+                            : "unknown";
+                    if (!actions.isCommandAllowed(originServer)) {
+                        if (AtlasBungee.INSTANCE != null) {
+                            AtlasBungee.INSTANCE.getLogger().log(Level.WARNING,
+                                    "Blocked commandBungee from server '" + originServer
+                                            + "'. Set 'allowRemoteCommands: true' (and check 'allowedCommandServers') in plugins/AtlasBungee/config.yml to allow.");
+                        }
+                        return;
+                    }
+                    actions.dispatchConsoleCommand(originServer, command);
                     break;
                 }
                 default:
